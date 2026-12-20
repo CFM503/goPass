@@ -164,7 +164,6 @@ func (i *Interceptor) decideNewFlow(isStart bool, lookup func() (string, bool)) 
 	return policyPass
 }
 func(i *Interceptor)SetWhitelist(list []string){m:=make(map[string]struct{},len(list));for _,name:=range list{name=strings.TrimSpace(strings.ToLower(name));if name!=""{m[name]=struct{}{}}};i.mu.Lock();i.whitelist=m;i.mu.Unlock()}
-func(i *Interceptor)GetWhitelist()[]string{i.mu.RLock();out:=make([]string,0,len(i.whitelist));for n:=range i.whitelist{out=append(out,n)};i.mu.RUnlock();return out}
 func(i *Interceptor)SetProxyAddr(ip string,port uint16){i.mu.Lock();i.proxyIP,i.proxyPort=ip,port;i.proxy4,i.proxy4ok=parseIPv4Bytes(ip);i.mu.Unlock()}
 
 // parseIPv4Bytes 把配置里的上游地址解析成可直接按字节比对的形式。
@@ -494,7 +493,6 @@ func (i *Interceptor) flushQueue(q *sendQueue) {
 	}
 	q.reset()
 }
-func(i *Interceptor)ProcessStatuses()[]ProcessStatus{entries:=i.resolver.Snapshot();groups:=map[string]*ProcessStatus{};for _,e:=range entries{name:=e.Name;if name==""{continue};status:="direct";if i.isWhitelisted(name){status="proxy"};key:=fmt.Sprintf("%d|%s",e.PID,status);g:=groups[key];if g==nil{g=&ProcessStatus{Process:name,PID:e.PID,Status:status,Targets:make([]string,0,4)};groups[key]=g};g.Connections++;target:=net.JoinHostPort(ipFromUint32(e.Flow.RemoteIP).String(),fmt.Sprintf("%d",e.Flow.RemotePort));if len(g.Targets)<4{seen:=false;for _,t:=range g.Targets{if t==target{seen=true;break}};if !seen{g.Targets=append(g.Targets,target)}}};out:=make([]ProcessStatus,0,len(groups));for _,v:=range groups{out=append(out,*v)};return out}
 func ipFromUint32(v uint32)net.IP{return net.IPv4(byte(v),byte(v>>8),byte(v>>16),byte(v>>24))}
 func isPrivateOrLocal(ip net.IP)bool{v4:=ip.To4();if v4==nil{return true};return isPrivateOrLocal4(v4[0],v4[1],v4[2],v4[3])}
 

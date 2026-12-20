@@ -9,10 +9,7 @@ import (
 
 // saveMu 串行化整个 Save 过程（建临时文件 → 写入 → 替换）。
 //
-// 只把临时文件名做成随机还不够：Windows 的 MoveFileEx 在两个调用同时替换同一个
-// 目标时会有一方拿到 ERROR_ACCESS_DENIED，那一方的保存就丢了——而调用方
-// （engine.SaveConfig）是 `_ =` 吞掉错误的，表现成"界面提示保存成功、其实没存上"。
-// 串行之后替换永不重叠，后一个照常覆盖前一个，两边都成功。
+// Windows 同时替换同一个目标时，其中一次 MoveFileEx 可能返回 ERROR_ACCESS_DENIED。
 // 锁序恒为 cfgMu → saveMu（Save 不取 cfgMu），不会反向。
 var saveMu sync.Mutex
 
@@ -75,14 +72,7 @@ func DefaultConfig() *Config {
 
 func (c *Config) UnmarshalJSON(data []byte) error {
 	type current Config
-	// raw 只能内嵌 *current：一旦再声明一个显式 performance 字段，它会因"字段深度更浅"
-	// 而遮蔽内嵌的 current.Performance——JSON 值落进显式字段，下面却读 c.Performance，
-	// 结果 config.json 里的 buffer_size 被静默丢弃、永远回落到默认 64KB。
-	var raw struct {
-		*current
-	}
-	raw.current = (*current)(c)
-	if err := json.Unmarshal(data, &raw); err != nil {
+	if err := json.Unmarshal(data, (*current)(c)); err != nil {
 		return err
 	}
 	d := DefaultConfig()

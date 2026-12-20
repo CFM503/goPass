@@ -3,16 +3,17 @@ package api
 import (
 	"encoding/json"
 	"errors"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CFM503/goPass/internal/config"
 	"github.com/CFM503/goPass/internal/engine"
+	"github.com/CFM503/goPass/internal/version"
 	"github.com/CFM503/goPass/web"
 )
 
@@ -88,35 +89,16 @@ func allowedAPIHost(listenHost, hostHeader string) bool {
 func StartServer(addr string, eng *engine.Engine, configPath string) (*http.Server, error) {
 	s := &Server{engine: eng, configPath: configPath}
 	mux := http.NewServeMux()
-	subFS, err := fs.Sub(web.FS, ".")
-	if err != nil { return nil, err }
-	mux.Handle("/", http.FileServer(http.FS(subFS)))
+	mux.Handle("/", http.FileServerFS(web.FS))
 	mux.HandleFunc("/api/status", s.handleStatus)
 	mux.HandleFunc("/api/upstream", s.handleUpstream)
 	mux.HandleFunc("/api/performance", s.handlePerformance)
 	mux.HandleFunc("/api/process-whitelist", s.handleProcessWhitelist)
 	ln, err := net.Listen("tcp", addr)
-	if err != nil { return nil, err }
-	// 进站设超时，出站不设。
-	//
-	// http.Server 这四个字段默认全是 0（无限），等于把连接的生命周期完全交给
-	// 对端，本机上任何能连到这个端口的进程（或畸形客户端）都能无限期占着
-	// goroutine 和 socket：
-	//
-	//   - 缺 ReadHeaderTimeout → Slowloris：连接开着、请求头一个字节一个字节
-	//     地送。Go 文档点名要这个字段来防，是四者里唯一真正致命的。
-	//   - 缺 ReadTimeout       → 请求体慢慢滴灌，handler 卡在 Decode 上不回来。
-	//   - 缺 IdleTimeout       → keep-alive 连接空闲多久都不回收。
-	//
-	// 这三项都只约束"读"，本机 UI 不可能踩到：浏览器的请求头和几百字节的 JSON
-	// 体都是瞬间写完的；状态轮询每 3 秒一次，远够不到 60 秒空闲上限，即便标签
-	// 页进后台导致轮询暂停、连接被回收，下一次 fetch 也只是悄悄新开一条，页面
-	// 无感知。
-	//
-	// WriteTimeout 刻意保持 0：它约束"handler 执行 + 回包"的总时长，设了就等于
-	// 允许把响应拦腰切断——磁盘卡顿时会出现配置已写成功、界面却报"保存失败"
-	// 的矛盾。本服务的响应只有几百字节，内核缓冲区直接收下，慢读的客户端占不
-	// 到什么便宜，拿这种风险去换一层几乎无收益的防护不划算。
+	if err != nil {
+		return nil, err
+	}
+	// 限制入站读取时间，保存配置时不设写超时，以免成功落盘后回包被截断。
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           guard(addr, mux),
@@ -134,83 +116,150 @@ func StartServer(addr string, eng *engine.Engine, configPath string) (*http.Serv
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if r.Method != http.MethodGet { http.Error(w, "method not allowed", http.StatusMethodNotAllowed); return }
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	pid, conns := 0, 0
 	statuses := []engine.ProcessStatus{}
+	whitelist := []string{}
 	tproxyPort, listenAddr := 0, ""
+	istate, imsg := "stopped", "拦截器未启动"
 	if s.engine != nil {
 		if s.engine.Stats != nil {
 			pid, conns = s.engine.Stats.Snapshot()
 		}
 		statuses = s.engine.GetProcessStatuses()
 		c := s.engine.GetConfig()
-		tproxyPort = c.System.TProxyPort
-		listenAddr = c.API.ListenAddr
+		whitelist = c.ProcessWhitelist
+		tproxyPort, listenAddr = c.System.TProxyPort, c.API.ListenAddr
+		istate, imsg = s.engine.InterceptorState()
 	}
 	proxyPrograms, directPrograms, proxyConnections, directConnections := 0, 0, 0, 0
-	for _, p := range statuses { if p.Status == "proxy" { proxyPrograms++; proxyConnections += p.Connections } else { directPrograms++; directConnections += p.Connections } }
-	istate, imsg := "stopped", "拦截器未启动"
-	if s.engine != nil { istate, imsg = s.engine.InterceptorState() }
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{"status":"running","interceptor":istate,"interceptor_msg":imsg,"pid":pid,"connections":conns,"proxy_programs":proxyPrograms,"direct_programs":directPrograms,"proxy_connections":proxyConnections,"direct_connections":directConnections,"processes":statuses,"tproxy_port":tproxyPort,"listen_addr":listenAddr})
+	for _, p := range statuses {
+		if p.Status == "proxy" {
+			proxyPrograms++
+			proxyConnections += p.Connections
+		} else {
+			directPrograms++
+			directConnections += p.Connections
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"status": "running", "version": version.Version, "interceptor": istate, "interceptor_msg": imsg,
+		"pid": pid, "connections": conns, "proxy_programs": proxyPrograms, "direct_programs": directPrograms,
+		"proxy_connections": proxyConnections, "direct_connections": directConnections,
+		"processes": statuses, "process_whitelist": whitelist, "tproxy_port": tproxyPort, "listen_addr": listenAddr,
+	})
+}
+
+// 不将带有上游凭据的 config.Server 直接返回给浏览器。
+type upstreamSettings struct {
+	Type       string `json:"type"`
+	Address    string `json:"address"`
+	Port       int    `json:"port"`
+	BufferSize *int   `json:"buffer_size,omitempty"`
+}
+
+func validHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	return host != "" && !strings.ContainsAny(host, ":/\\@?#[]") &&
+		strings.IndexFunc(host, unicode.IsSpace) < 0 && strings.IndexFunc(host, unicode.IsControl) < 0
 }
 
 func (s *Server) handleUpstream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if s.engine == nil { http.Error(w, "engine not ready", http.StatusServiceUnavailable); return }
+	if s.engine == nil {
+		http.Error(w, "engine not ready", http.StatusServiceUnavailable)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
-		c := s.engine.GetConfig(); if len(c.Outbounds.Servers)==0 { _=json.NewEncoder(w).Encode(map[string]interface{}{"type":"","address":"","port":0}); return }
-		x:=c.Outbounds.Servers[0]; _=json.NewEncoder(w).Encode(map[string]interface{}{"type":x.Type,"address":x.Address,"port":x.Port})
+		c := s.engine.GetConfig()
+		var x config.Server
+		if len(c.Outbounds.Servers) > 0 {
+			x = c.Outbounds.Servers[0]
+		}
+		_ = json.NewEncoder(w).Encode(upstreamSettings{Type: x.Type, Address: x.Address, Port: x.Port, BufferSize: &c.Performance.BufferSize})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		var req struct{Type string `json:"type"`; Address string `json:"address"`; Port int `json:"port"`}
-		if err:=json.NewDecoder(r.Body).Decode(&req); err!=nil || (req.Type!="socks5" && req.Type!="http") || strings.TrimSpace(req.Address)=="" || req.Port<1 || req.Port>65535 { http.Error(w,"invalid upstream",http.StatusBadRequest); return }
-		if err:=s.engine.UpdateUpstream(req.Type,strings.TrimSpace(req.Address),req.Port,s.configPath); err!=nil { http.Error(w,"save failed",http.StatusInternalServerError); return }
-		_=json.NewEncoder(w).Encode(map[string]interface{}{"status":"ok"})
-	default: http.Error(w,"method not allowed",http.StatusMethodNotAllowed)
+		var req upstreamSettings
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		req.Address = strings.TrimSpace(req.Address)
+		if (req.Type != "socks5" && req.Type != "http") || !validHost(req.Address) || req.Port < 1 || req.Port > 65535 {
+			http.Error(w, "invalid upstream", http.StatusBadRequest)
+			return
+		}
+		upstream := config.Server{Type: req.Type, Address: req.Address, Port: req.Port}
+		if err := s.engine.UpdateSettings(&upstream, req.BufferSize, s.configPath); err != nil {
+			http.Error(w, "save failed", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
+// 保留单独读写缓冲区的接口，兼容已有调用方。
 func (s *Server) handlePerformance(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if s.engine == nil { http.Error(w,"engine not ready",http.StatusServiceUnavailable); return }
+	if s.engine == nil {
+		http.Error(w, "engine not ready", http.StatusServiceUnavailable)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
-		p:=s.engine.GetConfig().Performance; _=json.NewEncoder(w).Encode(map[string]interface{}{"buffer_size":config.ClampBufferSize(p.BufferSize)})
+		p := s.engine.GetConfig().Performance
+		_ = json.NewEncoder(w).Encode(map[string]int{"buffer_size": config.ClampBufferSize(p.BufferSize)})
 	case http.MethodPost:
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		var req struct{BufferSize int `json:"buffer_size"`}
-		if err:=json.NewDecoder(r.Body).Decode(&req); err!=nil { http.Error(w,"invalid request",http.StatusBadRequest); return }
-		size:=config.ClampBufferSize(req.BufferSize); s.engine.UpdatePerformance(config.PerformanceConfig{BufferSize:size})
-		if err:=s.engine.SaveConfig(s.configPath); err!=nil { http.Error(w,"save failed",http.StatusInternalServerError); return }
-		_=json.NewEncoder(w).Encode(map[string]interface{}{"status":"ok","buffer_size":size})
-	default: http.Error(w,"method not allowed",http.StatusMethodNotAllowed)
+		var req config.PerformanceConfig
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		size := config.ClampBufferSize(req.BufferSize)
+		if err := s.engine.UpdateSettings(nil, &size, s.configPath); err != nil {
+			http.Error(w, "save failed", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "buffer_size": size})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }
 
 func (s *Server) handleProcessWhitelist(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	if s.engine == nil { http.Error(w,"engine not ready",http.StatusServiceUnavailable); return }
+	if s.engine == nil {
+		http.Error(w, "engine not ready", http.StatusServiceUnavailable)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
-		_=json.NewEncoder(w).Encode(map[string]interface{}{"processes":s.engine.GetProcessWhitelist()})
+		_ = json.NewEncoder(w).Encode(map[string]any{"processes": s.engine.GetProcessWhitelist()})
 	case http.MethodPost, http.MethodDelete:
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-		var req struct{Process string `json:"process"`}
-		if err:=json.NewDecoder(r.Body).Decode(&req); err!=nil || strings.TrimSpace(req.Process)=="" { http.Error(w,"process is required",http.StatusBadRequest); return }
-		// 增删整段交给引擎在一把锁里做"读-改-写"，响应直接用这次落定的结果。
-		// 此处先 Get 再 Update 的话，两个并发请求会基于同一份快照各改各的，
-		// 后写者整份覆盖先写者，静默丢掉一次变更。
-		process:=strings.TrimSpace(req.Process)
-		var list []string
-		var err error
-		if r.Method==http.MethodDelete {
-			list,err=s.engine.RemoveProcess(process,s.configPath)
-		} else {
-			list,err=s.engine.AddProcess(process,s.configPath)
+		var req struct {
+			Process string `json:"process"`
 		}
-		if err!=nil { http.Error(w,"save failed",http.StatusInternalServerError); return }
-		_=json.NewEncoder(w).Encode(map[string]interface{}{"status":"ok","processes":list})
-	default: http.Error(w,"method not allowed",http.StatusMethodNotAllowed)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Process) == "" {
+			http.Error(w, "process is required", http.StatusBadRequest)
+			return
+		}
+		list, err := s.engine.ChangeProcess(req.Process, r.Method == http.MethodPost, s.configPath)
+		if err != nil {
+			http.Error(w, "save failed", http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "processes": list})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
 }

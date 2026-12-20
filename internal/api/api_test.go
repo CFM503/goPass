@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -79,21 +80,23 @@ func TestStatusReportsInterceptorState(t *testing.T) {
 	}
 }
 
-func TestRemovedSplitEndpointIsNotRegistered(t *testing.T) {
-	cfg := config.DefaultConfig()
-	eng, err := engine.New(cfg)
+func TestConsoleServesOnlyPublicAssets(t *testing.T) {
+	srv, err := StartServer("127.0.0.1:0", nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{engine: eng, configPath: filepath.Join(t.TempDir(), "config.json")}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/status", s.handleStatus)
-	req := httptest.NewRequest(http.MethodGet, "/api/rules", nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("expected /api/rules to be removed, got %d", w.Code)
+	defer srv.Close()
+	for path, want := range map[string]int{
+		"/": 200, "/js/app.js": 200, "/css/style.css": 200,
+		"/api/rules": 404, "/embed.go": 404, "/ui_guard_test.go": 404,
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:8080"
+		w := httptest.NewRecorder()
+		srv.Handler.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("GET %s status=%d, want %d", path, w.Code, want)
+		}
 	}
 }
 
@@ -154,9 +157,10 @@ func TestDeleteWhitelistDoesNotAddFirstAndReturnsSaveErrors(t *testing.T) {
 		t.Fatalf("whitelist after DELETE=%v, want empty", got)
 	}
 
-	// 保存路径不可写时，UpdateUpstream 与 AddProcess 必须返回 500 而不是假成功。
+	// 保存路径不可写时，上游和白名单必须返回 500，且内存中的设置不变。
+	before := s.engine.GetConfig()
 	s.configPath = filepath.Join(t.TempDir(), "missing-dir", "config.json")
-	reqUp := httptest.NewRequest(http.MethodPost, "/api/upstream", bytes.NewBufferString(`{"type":"socks5","address":"127.0.0.1","port":1080}`))
+	reqUp := httptest.NewRequest(http.MethodPost, "/api/upstream", bytes.NewBufferString(`{"type":"socks5","address":"127.0.0.1","port":1080,"buffer_size":131072}`))
 	wUp := httptest.NewRecorder()
 	s.handleUpstream(wUp, reqUp)
 	if wUp.Code != http.StatusInternalServerError {
@@ -168,5 +172,48 @@ func TestDeleteWhitelistDoesNotAddFirstAndReturnsSaveErrors(t *testing.T) {
 	s.handleProcessWhitelist(wWl, reqWl)
 	if wWl.Code != http.StatusInternalServerError {
 		t.Fatalf("POST /api/process-whitelist with unwritable path=%d, want 500", wWl.Code)
+	}
+	if !reflect.DeepEqual(before, s.engine.GetConfig()) {
+		t.Fatal("failed write changed live configuration")
+	}
+}
+
+func TestSettingsSaveTogetherAndPreserveCredentials(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Outbounds.Servers[0].Username = "example-user"
+	cfg.Outbounds.Servers[0].Password = "example-password"
+	eng, err := engine.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Server{engine: eng, configPath: filepath.Join(t.TempDir(), "config.json")}
+	upstream := func(method, body string, want int) []byte {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.handleUpstream(w, httptest.NewRequest(method, "/api/upstream", bytes.NewBufferString(body)))
+		if w.Code != want {
+			t.Fatalf("upstream status=%d, want %d", w.Code, want)
+		}
+		return w.Body.Bytes()
+	}
+	upstream(http.MethodPost, `{"type":"http","address":"::1","port":8081,"buffer_size":99000}`, 200)
+	saved, err := config.Load(s.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := saved.Outbounds.Servers[0]
+	if server.Type != "http" || server.Address != "::1" || server.Port != 8081 ||
+		server.Username != "example-user" || server.Password != "example-password" ||
+		saved.Performance.BufferSize != 99000 || !reflect.DeepEqual(saved, eng.GetConfig()) {
+		t.Fatal("settings did not round-trip")
+	}
+	body := upstream(http.MethodGet, "", 200)
+	if bytes.Contains(body, []byte("example-")) || !bytes.Contains(body, []byte(`"buffer_size":99000`)) {
+		t.Fatal("unexpected public settings")
+	}
+	upstream(http.MethodPost, `{"type":"http","address":"127.0.0.1:8080","port":8081}`, 400)
+	upstream(http.MethodPost, `{"type":"socks5","address":"localhost","port":1080}`, 200)
+	if eng.GetConfig().Performance.BufferSize != 99000 {
+		t.Fatal("upstream-only request overwrote existing buffer size")
 	}
 }

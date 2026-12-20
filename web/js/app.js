@@ -1,25 +1,349 @@
-let pollTimer=null, whitelist=new Set(), pidSort='none', currentView='status';
-function $(id){return document.getElementById(id)}
-function esc(v){return String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[c]||''))}
-async function init(){bindNav();bindActions();await loadProcesses();loadUpstream();loadPerformance();refreshStatus();updateStatusPolling();document.addEventListener('visibilitychange',updateStatusPolling)}
-function bindNav(){const views={status:'view-status',processes:'view-processes',settings:'view-settings'},nav={status:'nav-status',processes:'nav-processes',settings:'nav-settings'};for(const k of Object.keys(nav))$(nav[k])?.addEventListener('click',e=>{e.preventDefault();currentView=k;for(const x of Object.keys(nav)){$(nav[x])?.classList.toggle('active',x===k);$(views[x]).style.display=x===k?'block':'none'};$('page-title').textContent=k==='status'?'代理 / 直连状态':k==='processes'?'进程白名单':'设置';if(k==='processes')loadProcesses();if(k==='settings'){loadUpstream();loadPerformance()}if(k==='status')refreshStatus();updateStatusPolling();history.replaceState(null,'',`#${k}`)})}
-function bindActions(){$('add-process-btn')?.addEventListener('click',addProcess);$('process-input')?.addEventListener('keydown',e=>{if(e.key==='Enter')addProcess()});$('save-settings-btn')?.addEventListener('click',saveSettings);$('active-only')?.addEventListener('change',refreshStatus);$('pid-sort')?.addEventListener('click',togglePidSort);$('pid-sort')?.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')togglePidSort()})}
-function startStatusPolling(){if(pollTimer||currentView!=='status'||document.visibilityState==='hidden')return;pollTimer=setInterval(refreshStatus,3000)}
-function stopStatusPolling(){if(pollTimer){clearInterval(pollTimer);pollTimer=null}}
-function updateStatusPolling(){if(currentView==='status'&&document.visibilityState!=='hidden')startStatusPolling();else stopStatusPolling()}
-async function json(url,options){const r=await fetch(url,options);if(!r.ok)throw new Error(`HTTP ${r.status}`);return r.json()}
-async function refreshStatus(){try{const d=await json('/api/status');$('sys-pid').textContent=d.pid??'--';$('proxy-programs').textContent=d.proxy_programs??0;$('direct-programs').textContent=d.direct_programs??0;$('proxy-connections').textContent=d.proxy_connections??0;$('direct-connections').textContent=d.direct_connections??0;if(d.tproxy_port)$('cfg-tproxy-port').textContent=String(d.tproxy_port);if(d.listen_addr)$('cfg-listen-addr').textContent=String(d.listen_addr);const running=d.status==='running'&&d.interceptor==='running';setEngineState(running,running?null:(d.interceptor==='error'?'拦截异常':(d.interceptor==='stopped'?'已停止':null)),d.interceptor_msg);renderStatuses(Array.isArray(d.processes)?d.processes:[])}catch(e){setEngineState(false)}}
-function setEngineState(ok,text,msg){$('engine-status').classList.toggle('green',ok);$('engine-status').classList.toggle('red',!ok);$('engine-status-text').textContent=text||(ok?'运行中':'未连接');$('engine-status-text').title=ok?'':(msg||'')}
-function togglePidSort(){pidSort=pidSort==='none'?'asc':pidSort==='asc'?'desc':'none';updatePidSortIndicator();refreshStatus()}
-function updatePidSortIndicator(){const th=$('pid-sort');if(!th)return;th.textContent=`PID${pidSort==='asc'?' ↑':pidSort==='desc'?' ↓':' ↕'}`;th.title=pidSort==='none'?'按 PID 从小到大排序':pidSort==='asc'?'按 PID 从大到小排序':'恢复按连接数排序'}
-function renderStatuses(list){const body=$('process-status-list');const rows=($('active-only')?.checked!==false)?list.filter(x=>Number(x.connections)>0):list;if(!rows.length){body.innerHTML='<tr><td colspan="6" class="empty">当前没有检测到活动网络连接。</td></tr>';updatePidSortIndicator();return}if(pidSort==='asc')rows.sort((a,b)=>Number(a.pid||0)-Number(b.pid||0));else if(pidSort==='desc')rows.sort((a,b)=>Number(b.pid||0)-Number(a.pid||0));else rows.sort((a,b)=>Number(b.connections||0)-Number(a.connections||0));updatePidSortIndicator();body.innerHTML=rows.map(x=>{const proxy=x.status==='proxy',name=String(x.process||''),isAdded=whitelist.has(name.toLowerCase());const targets=Array.isArray(x.targets)&&x.targets.length?x.targets.map(esc).join('<br>'):'-';let action=isAdded?'<span class="muted">已在白名单</span>':`<button class="quick-add" data-process="${esc(name)}">加入白名单</button>`;return `<tr><td><strong>${esc(name)}</strong></td><td>${esc(x.pid)}</td><td><span class="state ${proxy?'proxy':'direct'}">${proxy?'代理':'直连'}</span></td><td>${esc(x.connections)}</td><td class="targets">${targets}</td><td>${action}</td></tr>`}).join('');body.querySelectorAll('.quick-add').forEach(btn=>btn.addEventListener('click',()=>quickAddProcess(btn.dataset.process)))}
-async function quickAddProcess(process){if(!process||process.toLowerCase()==='unknown')return alert('无法添加未知进程。');if(whitelist.has(process.toLowerCase()))return;try{const d=await json('/api/process-whitelist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({process})});setWhitelist(d.processes||[]);await loadProcesses();await refreshStatus()}catch(e){alert('加入白名单失败：'+e.message)}}
-function setWhitelist(list){whitelist=new Set((Array.isArray(list)?list:[]).map(p=>String(p).trim().toLowerCase()).filter(Boolean))}
-async function loadUpstream(){try{const d=await json('/api/upstream');$('upstream-type').value=d.type||'socks5';$('upstream-addr').value=d.address||'127.0.0.1';$('upstream-port').value=d.port||9192}catch(e){}}
-async function loadPerformance(){try{const d=await json('/api/performance');const n=Math.min(1048576,Math.max(32768,Number(d.buffer_size||65536)));$('relay-buffer-size').value=String(n)}catch(e){}}
-async function loadProcesses(){try{const d=await json('/api/process-whitelist');setWhitelist(d.processes||[]);renderProcesses(Array.isArray(d.processes)?d.processes:[])}catch(e){$('process-list').innerHTML=''}}
-function renderProcesses(list){const box=$('process-list'),empty=$('process-empty');if(!list.length){box.innerHTML='';empty.style.display='block';return}empty.style.display='none';box.innerHTML=list.map(p=>`<div class="process-item"><strong>${esc(p)}</strong><button class="danger" data-process="${esc(p)}">删除</button></div>`).join('');box.querySelectorAll('[data-process]').forEach(btn=>btn.addEventListener('click',()=>removeProcess(btn.dataset.process)))}
-async function addProcess(){const input=$('process-input'),p=input?.value.trim();if(!p)return;try{const d=await json('/api/process-whitelist',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({process:p})});input.value='';setWhitelist(d.processes||[]);renderProcesses(d.processes||[]);refreshStatus()}catch(e){alert('添加失败：'+e.message)}}
-window.removeProcess=async function(p){try{const d=await json('/api/process-whitelist',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({process:p})});setWhitelist(d.processes||[]);renderProcesses(d.processes||[]);refreshStatus()}catch(e){alert('删除失败：'+e.message)}};
-async function saveSettings(){const btn=$('save-settings-btn'),msg=$('settings-save-msg');const type=$('upstream-type').value,address=$('upstream-addr').value.trim(),port=Number($('upstream-port').value),buffer=Math.min(1048576,Math.max(32768,Number($('relay-buffer-size').value||65536)));if(!address||port<1||port>65535){alert('请输入有效的代理地址和端口');return}btn.disabled=true;btn.textContent='保存中...';try{const ru=await json('/api/upstream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type,address,port})});if(ru.status!=='ok')throw new Error('代理设置保存失败');const rp=await json('/api/performance',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({buffer_size:buffer})});if(rp.status!=='ok')throw new Error('Buffer 设置保存失败');$('relay-buffer-size').value=String(rp.buffer_size||buffer);msg.style.display='inline';setTimeout(()=>msg.style.display='none',2500)}catch(e){alert('保存失败：'+e.message)}finally{btn.disabled=false;btn.textContent='保存设置'}}
-document.addEventListener('DOMContentLoaded',init);
+'use strict';
+
+const $ = id => document.getElementById(id);
+const esc = value => String(value).replace(/[&<>'"]/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[c]);
+
+async function request(url, method = 'GET', body) {
+  const response = await fetch(url, {
+    method, cache: 'no-store',
+    headers: body && { 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body)
+  });
+  if (!response.ok) {
+    if (response.status === 500) throw new Error('无法写入配置文件，请检查目录权限。');
+    if (response.status === 400) throw new Error('输入无效，请检查后重试。');
+    throw new Error(`请求失败（HTTP ${response.status}）。`);
+  }
+  return response.json();
+}
+
+let view, timer, paused = false, statusRequest = 0;
+let processes = [], whitelist = new Set(), editingList = false, listRevision = 0;
+let filter = 'all', sortBy = 'connections', ascending = false;
+const expanded = new Set();
+
+function navigate() {
+  const hash = location.hash.slice(1);
+  view = ['processes', 'settings'].includes(hash) ? hash : 'status';
+  for (const link of document.querySelectorAll('nav a')) {
+    const name = link.hash.slice(1);
+    $('view-' + name).hidden = name !== view;
+    if (name === view) {
+      link.setAttribute('aria-current', 'page');
+      document.title = link.textContent + ' · GoPass';
+    } else link.removeAttribute('aria-current');
+  }
+  if (view === 'settings' && !settingsDirty) loadSettings();
+  window.scrollTo(0, 0);
+  refreshStatus();
+}
+
+async function refreshStatus() {
+  clearTimeout(timer);
+  const id = ++statusRequest;
+  if (document.hidden) return;
+  const revision = listRevision;
+  try {
+    const data = await request('/api/status');
+    if (id !== statusRequest) return;
+    $('version').textContent = data.version || '';
+    $('sys-pid').textContent = 'PID ' + data.pid;
+    $('cfg-tproxy-port').textContent = data.tproxy_port;
+    $('cfg-listen-addr').textContent = data.listen_addr;
+    const running = data.status === 'running' && data.interceptor === 'running';
+    $('engine-status').className = running ? 'running' : 'offline';
+    $('engine-status').textContent = running ? '运行中' : data.interceptor === 'error' ? '拦截异常' : '已停止';
+    $('status-error').hidden = running;
+    $('status-error-text').textContent = data.interceptor_msg || '代理未启动，请检查 GoPass 控制台。';
+    $('updated').textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+
+    processes = data.processes || [];
+    const keys = new Set(processes.map(rowKey));
+    for (const key of expanded) if (!keys.has(key)) expanded.delete(key);
+    $('all-connections').textContent = data.proxy_connections + data.direct_connections;
+    $('all-programs').textContent = new Set(processes.map(p => p.pid)).size + ' 个进程';
+    for (const mode of ['proxy', 'direct']) {
+      $(mode + '-connections').textContent = data[mode + '_connections'];
+      $(mode + '-programs').textContent = data[mode + '_programs'] + ' 个进程';
+    }
+    // 轮询可能在白名单写入前发起、写入后才返回。
+    if (!editingList && revision === listRevision) setWhitelist(data.process_whitelist);
+    renderStatuses();
+  } catch {
+    if (id !== statusRequest) return;
+    $('engine-status').className = 'offline';
+    $('engine-status').textContent = '未连接';
+    $('status-error').hidden = false;
+    $('status-error-text').textContent = '无法更新状态，请确认 GoPass 正在运行。';
+    if (!$('updated').textContent) {
+      $('status-empty').textContent = '连接信息暂时不可用';
+      $('process-empty').textContent = '白名单暂时不可用';
+    }
+  } finally {
+    if (id === statusRequest && view === 'status' && !paused && !document.hidden) {
+      timer = setTimeout(refreshStatus, 3000);
+    }
+  }
+}
+
+$('retry-status').addEventListener('click', refreshStatus);
+$('poll-toggle').addEventListener('click', () => {
+  paused = !paused;
+  $('poll-toggle').querySelector('use').setAttribute('href', paused ? '#play' : '#pause');
+  $('poll-toggle').querySelector('span').textContent = paused ? '恢复刷新' : '暂停刷新';
+  if (paused) {
+    clearTimeout(timer);
+    statusRequest++;
+  } else refreshStatus();
+});
+
+for (const button of document.querySelectorAll('[data-filter]')) {
+  button.addEventListener('click', () => {
+    filter = button.dataset.filter;
+    renderStatuses();
+  });
+}
+$('status-search').addEventListener('input', renderStatuses);
+for (const button of document.querySelectorAll('[data-sort]')) {
+  button.addEventListener('click', () => {
+    const key = button.dataset.sort;
+    ascending = key === sortBy ? !ascending : key !== 'connections';
+    sortBy = key;
+    renderStatuses();
+  });
+}
+
+function compareRows(a, b) {
+  const diff = sortBy === 'process'
+    ? a.process.localeCompare(b.process, 'zh-CN')
+    : a[sortBy] - b[sortBy];
+  return (ascending ? diff : -diff) || a.pid - b.pid || a.status.localeCompare(b.status);
+}
+
+function listButton(name) {
+  const added = whitelist.has(name.toLowerCase());
+  return `<button data-process="${esc(name)}" class="${added ? 'remove' : 'add'}"
+    ${editingList ? 'disabled' : ''}>${added ? '移出白名单' : '加入白名单'}</button>`;
+}
+
+function rowKey(row) {
+  return Number(row.pid) + '-' + (row.status === 'proxy' ? 'proxy' : 'direct');
+}
+
+function statusRow(row, term) {
+  const key = rowKey(row);
+  const open = expanded.has(key);
+  const targets = row.targets || [];
+  const first = targets.find(t => t.includes(term)) || targets[0] || '–';
+  const toggle = targets.length > 1
+    ? `<button class="more" data-targets="${key}" aria-expanded="${open}" aria-label="${open ? '收起' : '展开'}目标地址">${open ? '收起' : '+' + (targets.length - 1)}</button>`
+    : '';
+  return `<tr id="row-${key}">
+    <td><strong>${esc(row.process)}</strong></td>
+    <td class="pid">${esc(row.pid)}</td>
+    <td><span class="state ${row.status === 'proxy' ? 'proxy' : 'direct'}">${row.status === 'proxy' ? '代理' : '直连'}</span></td>
+    <td class="count">${esc(row.connections)}</td>
+    <td class="targets"><code>${open ? targets.map(esc).join('<br>') : esc(first)}</code>${toggle}</td>
+    <td>${listButton(row.process)}</td>
+  </tr>`;
+}
+
+let lastRows;
+function renderStatuses() {
+  for (const button of document.querySelectorAll('[data-filter]')) {
+    button.setAttribute('aria-pressed', button.dataset.filter === filter);
+  }
+  for (const button of document.querySelectorAll('[data-sort]')) {
+    const order = ascending ? 'ascending' : 'descending';
+    button.parentElement.setAttribute('aria-sort', button.dataset.sort === sortBy ? order : 'none');
+  }
+
+  const term = $('status-search').value.trim().toLowerCase();
+  const rows = processes.filter(p => (filter === 'all' || p.status === filter) &&
+    (!term || p.process.toLowerCase().includes(term) || String(p.pid).includes(term) ||
+      p.targets?.some(t => t.includes(term))));
+  const html = rows.sort(compareRows).map(p => statusRow(p, term)).join('');
+  if (html !== lastRows) {
+    const body = $('process-status-list');
+    const focus = document.activeElement;
+    const row = focus.closest('#process-status-list tr');
+    body.innerHTML = html;
+    lastRows = html;
+    if (row) $(row.id)?.querySelector(focus.matches('.more') ? '.more' : '[data-process]')?.focus({ preventScroll: true });
+  }
+  $('status-empty').hidden = rows.length > 0;
+  $('status-empty').textContent = term ? '没有匹配的连接，请更换关键词或筛选条件。'
+    : filter === 'all' ? '当前没有活动的 IPv4 TCP 连接。'
+    : filter === 'proxy' ? '当前没有代理连接。加入白名单后，请让程序重新建立连接。' : '当前没有直连连接。';
+}
+
+$('process-status-list').addEventListener('click', event => {
+  const key = event.target.closest('[data-targets]')?.dataset.targets;
+  if (!key) return;
+  if (expanded.has(key)) expanded.delete(key);
+  else expanded.add(key);
+  renderStatuses();
+});
+
+let noticeTimer, undoChange;
+$('undo').addEventListener('click', () => undoChange?.());
+function notify(message, undo) {
+  clearTimeout(noticeTimer);
+  $('notice').querySelector('span').textContent = message;
+  $('undo').hidden = !undo;
+  undoChange = undo;
+  $('notice').hidden = false;
+  noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6500);
+}
+$('dismiss').addEventListener('click', () => { $('notice').hidden = true; });
+
+function setWhitelist(list) {
+  whitelist = new Set((list || []).map(p => p.trim().toLowerCase()).filter(Boolean));
+  $('whitelist-count').textContent = whitelist.size;
+  $('process-empty').hidden = whitelist.size !== 0;
+  $('process-empty').textContent = '白名单为空，当前不会代理新连接。';
+  if (view === 'processes') {
+    $('process-list').innerHTML = [...whitelist].sort().map(name =>
+      `<div class="process-item"><strong>${esc(name)}</strong>${listButton(name)}</div>`).join('');
+  }
+}
+
+async function changeProcess(name, add) {
+  if (editingList) return false;
+  editingList = true;
+  $('notice').hidden = true;
+  $('process-error').hidden = true;
+  const controls = '#add-form button, #process-input, [data-process]';
+  document.querySelectorAll(controls).forEach(el => { el.disabled = true; });
+  try {
+    const data = await request('/api/process-whitelist', add ? 'POST' : 'DELETE', { process: name });
+    listRevision++;
+    setWhitelist(data.processes);
+    notify(name + (add ? ' 已加入白名单，仅对新连接生效。' : ' 已移出白名单，仅对新连接生效。'),
+      () => changeProcess(name, !add));
+    return true;
+  } catch (error) {
+    notify('白名单更新失败。' + error.message);
+    return false;
+  } finally {
+    editingList = false;
+    document.querySelectorAll(controls).forEach(el => { el.disabled = false; });
+    renderStatuses();
+  }
+}
+
+document.addEventListener('click', event => {
+  const name = event.target.closest('[data-process]')?.dataset.process;
+  if (name) changeProcess(name, !whitelist.has(name.toLowerCase()));
+});
+
+$('browse').addEventListener('click', () => $('process-file').click());
+$('process-file').addEventListener('change', event => {
+  const file = event.target.files[0];
+  if (file) {
+    $('process-input').value = file.name;
+    $('process-error').hidden = true;
+    $('add-process-btn').focus();
+  }
+  event.target.value = '';
+});
+$('process-input').addEventListener('input', () => { $('process-error').hidden = true; });
+$('add-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const input = $('process-input');
+  const name = input.value.trim().replace(/^"(.*)"$/, '$1').split(/[\\/]/).pop().trim();
+  if (!name || /[<>:"|?*]/.test(name) || name.endsWith('.') || whitelist.has(name.toLowerCase())) {
+    $('process-error').textContent = whitelist.has(name.toLowerCase())
+      ? name + ' 已在白名单中。' : '请输入有效的程序文件名，例如 chrome.exe。';
+    $('process-error').hidden = false;
+    input.select();
+    return;
+  }
+  if (await changeProcess(name, true)) input.value = '';
+  input.focus();
+});
+
+const settingsForm = $('settings-form');
+const fields = settingsForm.querySelector('fieldset');
+let settingsDirty = false, saving = false, loading = false;
+
+async function loadSettings() {
+  if (loading || saving) return;
+  loading = true;
+  fields.disabled = true;
+  $('settings-error').hidden = true;
+  $('settings-save-msg').textContent = '正在加载…';
+  try {
+    const data = await request('/api/upstream');
+    $('upstream-type').value = data.type;
+    $('upstream-addr').value = data.address;
+    $('upstream-port').value = data.port;
+    const buffers = $('relay-buffer-size');
+    buffers.value = String(data.buffer_size);
+    if (!buffers.value) {
+      // 保留手动配置的非预设大小，避免仅改代理时意外重置。
+      buffers.add(new Option(data.buffer_size + ' 字节', data.buffer_size, false, true));
+    }
+    fields.disabled = false;
+    $('settings-save-msg').textContent = '';
+    $('save-settings-btn').disabled = true;
+  } catch {
+    $('settings-save-msg').textContent = '';
+    $('settings-error').querySelector('span').textContent = '读取设置失败，请确认 GoPass 正在运行。';
+    $('settings-error').hidden = false;
+  } finally {
+    loading = false;
+  }
+}
+$('retry-settings').addEventListener('click', loadSettings);
+settingsForm.addEventListener('input', () => {
+  settingsDirty = true;
+  $('settings-save-msg').textContent = '有未保存的更改';
+  $('settings-error').hidden = true;
+  $('save-settings-btn').disabled = false;
+});
+
+function splitAddress() {
+  const input = $('upstream-addr');
+  const value = input.value.trim();
+  const parts = value.match(/^(?:(socks5|http):\/\/)?(\[[\da-f:.]+\]|[^\s:/@?#]+)(?::(\d+))?\/?$/i);
+  if (!parts) return;
+  if (parts[1]) $('upstream-type').value = parts[1].toLowerCase();
+  input.value = parts[2].replace(/^\[|\]$/g, '');
+  if (parts[3]) $('upstream-port').value = parts[3];
+}
+$('upstream-addr').addEventListener('change', splitAddress);
+settingsForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (saving || !settingsDirty) return;
+  splitAddress();
+  if (!settingsForm.reportValidity()) return;
+  const data = {
+    type: $('upstream-type').value, address: $('upstream-addr').value.trim(),
+    port: Number($('upstream-port').value), buffer_size: Number($('relay-buffer-size').value)
+  };
+  saving = true;
+  fields.disabled = true;
+  $('settings-save-msg').textContent = '保存中…';
+  $('settings-error').hidden = true;
+  try {
+    await request('/api/upstream', 'POST', data);
+    settingsDirty = false;
+    $('save-settings-btn').disabled = true;
+    $('settings-save-msg').textContent = '已保存，新连接将使用此设置。';
+  } catch (error) {
+    $('settings-save-msg').textContent = '';
+    $('settings-error').querySelector('span').textContent = '保存失败。' + error.message;
+    $('settings-error').hidden = false;
+  } finally {
+    saving = false;
+    fields.disabled = false;
+  }
+});
+
+window.addEventListener('hashchange', navigate);
+document.addEventListener('visibilitychange', () => {
+  if ((view === 'status' && !paused) || !$('updated').textContent) refreshStatus();
+});
+navigate();

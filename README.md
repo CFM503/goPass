@@ -1,4 +1,4 @@
-# GoPass 1.9.2
+# GoPass 1.10.0
 
 GoPass is a Windows **process-whitelist transparent TCP proxy**. Its job is intentionally narrow: detect TCP connections belonging to whitelisted processes, transparently intercept IPv4 TCP traffic, and forward those connections through one configured upstream SOCKS5 or HTTP CONNECT proxy.
 
@@ -9,46 +9,31 @@ GoPass is a Windows **process-whitelist transparent TCP proxy**. Its job is inte
 - **IPv4 TCP**：当前透明拦截范围限定为 IPv4 TCP。
 - **上游 SOCKS5 / HTTP CONNECT**：白名单程序统一使用设置页配置的上游代理。
 - **本地 Web UI**：`http://127.0.0.1:8080`，只有三个页面：状态、进程白名单、设置。
-- **实时进程状态**：状态页显示当前有 TCP 网络连接的程序、PID、代理/直连状态、连接数和目标 IP:端口。
-- **TProxy Buffer Size**：设置页保留 32 KB–1 MB 的转发缓冲区选项，默认 **64 KB**，由运行时统一限制上限 1 MB。
+- **实时进程状态**：按程序名、PID 或目标地址查找 IPv4 TCP 连接，可直接加入或移出白名单。
+- **转发缓冲区**：高级设置中可选 32 KB–1 MB，默认 **64 KB**。
 
-## Web UI
+## 快速使用
 
-### 状态
+1. 在 `config.json` 所在目录以管理员身份运行 `gopass.exe`。首次运行会生成默认配置，也可以用 `-config` 指定配置文件路径。
+2. 打开[本地控制台](http://127.0.0.1:8080/)，在「设置」确认上游代理。默认使用 SOCKS5 和 `127.0.0.1:9192`，需要有对应的代理服务在运行。
+3. 在「连接状态」搜索程序，点击「加入白名单」。还没联网的程序可以在「进程白名单」中选择文件或粘贴完整路径。
+4. 让目标程序重新建立连接，再点击「代理连接」查看结果。修改白名单不会切断或改道已有连接。
 
-查看：
+## 连接状态
 
-- GoPass 运行状态和 PID
-- 代理程序数量
-- 直连程序数量
-- 代理连接数量
-- 直连连接数量
-- 当前有网络连接的程序
-- 每个程序的 PID、代理/直连状态、连接数、目标 IP:端口
+点击「全部连接」「代理连接」或「直连连接」筛选列表。点击程序、PID 或连接数表头排序。目标地址旁的 `+N` 可展开其余地址。页面约每 3 秒刷新，查阅时可以暂停。
 
-### 进程白名单
+状态按 Windows IPv4 TCP 快照和 GoPass 现有转发映射归类，不计监听端口和 GoPass 自身。代理表示连接已映射到本地转发器，上游是否连接成功仍取决于代理服务。同一 PID 可能同时有代理和直连连接，会分两行显示，全部进程数按 PID 去重。
 
-添加或删除程序，例如：
+## 进程白名单
 
-```text
-chrome.exe
-BigEyesTV.exe
-```
+选择文件时只读取文件名，不上传文件。粘贴 `"C:\Program Files\Example\App.exe"` 与输入 `App.exe` 效果相同。白名单不区分大小写，影响所有同名进程。误操作可在提示消失前点击「撤销」。
 
-只有加入名单的程序会通过 GoPass 上游代理。
+## 设置
 
-### 设置
+可以在代理地址栏粘贴 `127.0.0.1:9192` 或 `http://127.0.0.1:8118` 形式的上游地址。支持 SOCKS5 和 HTTP CONNECT，请填写上游代理实际监听的端口。
 
-提供 GoPass 必需设置：
-
-- 上游协议：SOCKS5 / HTTP CONNECT
-- 上游地址
-- 上游端口
-- **TProxy Buffer Size：32 KB / 64 KB / 128 KB / 256 KB / 512 KB / 1 MB**
-- TProxy 端口（当前默认 7893）
-- Web UI 地址（当前默认 127.0.0.1:8080）
-
-其他 TCP 性能参数不开放到 UI。
+「高级设置」可以修改转发缓冲区，并查看 TProxy 端口和控制台地址。上游与缓冲区一次保存，保留配置文件中的上游凭据。切换控制台页面时保留未保存的修改。
 
 ## 明确不做
 
@@ -95,4 +80,4 @@ GoPass 需要管理员权限运行，因为 WinDivert 需要提升权限。
 
 ## 更新日志
 
-各版本的变更记录见 [CHANGELOG.md](CHANGELOG.md)。当前版本：**v1.9.2**。
+当前版本为 **v1.10.0**，详见[更新日志](CHANGELOG.md)。

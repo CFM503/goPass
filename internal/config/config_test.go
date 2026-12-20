@@ -152,8 +152,6 @@ func TestSaveRelativePathUsesTargetDir(t *testing.T) {
 }
 
 // Save 的失败路径必须把错误如实返回，并且绝不留下 .tmp 残留。
-// 调用方（engine.SaveConfig）是 `_ =` 吞掉错误的，这里再不返回就彻底没救了——
-// 表现成"界面提示保存成功、其实没存上"，正是 B4 要消除的那类静默失败。
 func TestSaveFailuresSurfaceAndCleanUp(t *testing.T) {
 	c := DefaultConfig()
 	c.ProcessWhitelist = []string{"chrome.exe"}

@@ -1,8 +1,150 @@
-<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>GoPass v1.9.2</title><link rel="stylesheet" href="css/style.css"></head><body>
-<div class="sidebar"><div class="logo">GoPass <span>v1.9.2</span></div><nav><a href="#status" class="active" id="nav-status">状态</a><a href="#processes" id="nav-processes">进程白名单</a><a href="#settings" id="nav-settings">设置</a></nav><div class="sidebar-note">只有白名单程序通过 GoPass，上游之外的其他程序保持直连。</div></div>
-<div class="main-content"><header><div><h1 id="page-title">代理 / 直连状态</h1><p class="subtitle">实时查看当前有网络连接的程序</p></div><div class="header-state"><span id="engine-status" class="status-dot green"></span><span id="engine-status-text">运行中</span><span class="pid-badge">PID <span id="sys-pid">--</span></span></div></header>
-<div id="view-status"><div class="panels four"><div class="panel glass"><h3>代理程序</h3><h2 id="proxy-programs">0</h2></div><div class="panel glass"><h3>直连程序</h3><h2 id="direct-programs">0</h2></div><div class="panel glass"><h3>代理连接</h3><h2 id="proxy-connections">0</h2></div><div class="panel glass"><h3>直连连接</h3><h2 id="direct-connections">0</h2></div></div><section class="card glass"><div class="section-head"><div><h2>当前网络程序</h2><p>状态由 Windows TCP 连接和 GoPass 进程白名单自动判定。直连程序可直接加入白名单。</p></div><label class="toggle"><input id="active-only" type="checkbox" checked><span>仅显示当前有网络连接</span></label></div><div class="table-wrap"><table><thead><tr><th>程序</th><th id="pid-sort" role="button" tabindex="0" title="按 PID 从小到大排序">PID ↕</th><th>状态</th><th>连接数</th><th>当前目标</th><th>操作</th></tr></thead><tbody id="process-status-list"><tr><td colspan="6" class="empty">正在读取...</td></tr></tbody></table></div></section></div>
-<div id="view-processes" class="app-view" style="display:none"><section class="card glass"><div class="section-head"><div><h2>代理程序白名单</h2><p>只有加入名单的程序会被 GoPass 劫持并通过上游代理，其他程序保持 Windows 直连。</p></div></div><div class="add-row"><input id="process-input" type="text" placeholder="例如 chrome.exe"><button id="add-process-btn">添加程序</button></div><div id="process-list"></div><div id="process-empty" class="empty-block">暂无白名单程序。当前不会代理任何应用流量。</div></section></div>
-<div id="view-settings" class="app-view" style="display:none"><section class="card glass"><h2>上游代理</h2><p>白名单程序的 TCP 连接统一通过这里配置的上游代理。</p><div class="form-grid"><label>协议<select id="upstream-type"><option value="socks5">SOCKS5</option><option value="http">HTTP CONNECT</option></select></label><label>地址<input id="upstream-addr" type="text" placeholder="127.0.0.1"></label><label>端口<input id="upstream-port" type="number" min="1" max="65535" placeholder="9192"></label></div><div class="settings-divider"></div><h2>TProxy Buffer Size</h2><p>控制 TCP 转发使用的内存缓冲区。范围 32 KB–1 MB，默认 <strong>64 KB</strong>。约 1000 个连接时可显著降低默认内存占用。</p><div class="buffer-row"><select id="relay-buffer-size"><option value="32768">32 KB</option><option value="65536">64 KB</option><option value="131072">128 KB</option><option value="262144">256 KB</option><option value="524288">512 KB</option><option value="1048576">1 MB</option></select></div><div class="settings-divider"></div><h2>GoPass 服务</h2><div class="readonly-grid"><div><span>TProxy 端口</span><strong id="cfg-tproxy-port">7893</strong></div><div><span>Web UI</span><strong id="cfg-listen-addr">127.0.0.1:8080</strong></div></div><div class="actions"><button id="save-settings-btn">保存设置</button><span id="settings-save-msg" class="success" style="display:none">已保存</span></div></section></div>
-</div><script src="js/app.js"></script></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GoPass</title>
+  <link rel="stylesheet" href="css/style.css">
+  <script src="js/app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="activity" viewBox="0 0 24 24"><path d="M2 12h5l3-9 4 18 3-9h5"/></symbol>
+    <symbol id="list" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6m4 0 2 2 6-7"/></symbol>
+    <symbol id="settings" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></symbol>
+    <symbol id="route" viewBox="0 0 24 24"><circle cx="5" cy="18" r="2.5"/><path d="M8 18h9a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h13m-4-4 4 4-4 4"/></symbol>
+    <symbol id="direct" viewBox="0 0 24 24"><circle cx="5" cy="12" r="2.5"/><path d="M8 12h13m-5-5 5 5-5 5"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="3"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap topbar">
+      <a class="brand" href="#status">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9"/><path d="M8 12h15l-5-5m6 13H9l5 5"/></svg>
+        GoPass <small id="version"></small>
+      </a>
+      <nav aria-label="主菜单">
+        <a href="#status"><svg><use href="#activity"/></svg>连接状态</a>
+        <a href="#processes"><svg><use href="#list"/></svg>进程白名单</a>
+        <a href="#settings"><svg><use href="#settings"/></svg>设置</a>
+      </nav>
+      <div class="engine"><span id="engine-status">连接中</span><span id="sys-pid"></span></div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="status-error" class="error" role="alert" hidden>
+      <span id="status-error-text"></span>
+      <button id="retry-status">重试</button>
+    </div>
+    <section id="view-status" hidden>
+      <div class="heading">
+        <h1>连接状态</h1>
+        <div class="refresh">
+          <span id="updated"></span>
+          <button id="poll-toggle"><svg><use href="#pause"/></svg><span>暂停刷新</span></button>
+        </div>
+      </div>
+      <div class="filters" role="group" aria-label="筛选连接">
+        <button data-filter="all" aria-pressed="true">
+          <svg><use href="#activity"/></svg>
+          <span>全部连接</span><strong id="all-connections">–</strong><small id="all-programs"></small>
+        </button>
+        <button data-filter="proxy" aria-pressed="false">
+          <svg><use href="#route"/></svg>
+          <span>代理连接</span><strong id="proxy-connections">–</strong><small id="proxy-programs"></small>
+        </button>
+        <button data-filter="direct" aria-pressed="false">
+          <svg><use href="#direct"/></svg>
+          <span>直连连接</span><strong id="direct-connections">–</strong><small id="direct-programs"></small>
+        </button>
+      </div>
+      <div class="panel">
+        <div class="toolbar">
+          <label class="search">
+            <svg><use href="#search"/></svg>
+            <input type="search" id="status-search" aria-label="搜索程序、PID 或目标地址" placeholder="搜索程序、PID 或目标地址" autocomplete="off">
+          </label>
+          <span>白名单变更仅对新连接生效，已有连接保持原路线。</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th><button data-sort="process">程序</button></th>
+              <th><button data-sort="pid" id="pid-sort">PID</button></th>
+              <th>连接方式</th>
+              <th><button data-sort="connections">连接数</button></th>
+              <th>目标地址</th>
+              <th>白名单操作</th>
+            </tr>
+          </thead>
+          <tbody id="process-status-list"></tbody>
+        </table>
+        <div id="status-empty" class="empty">正在读取连接…</div>
+      </div>
+    </section>
+
+    <section id="view-processes" class="narrow" hidden>
+      <div class="heading"><h1>进程白名单</h1></div>
+      <div class="panel pad">
+        <h2>添加程序</h2>
+        <p>按文件名匹配所有同名进程。也可以在<a href="#status">连接状态</a>里直接添加。</p>
+        <form id="add-form">
+          <input id="process-input" aria-label="程序名或完整路径" placeholder="输入 chrome.exe 或粘贴程序路径" required autocomplete="off">
+          <input type="file" id="process-file" accept=".exe" hidden>
+          <button type="button" id="browse"><svg><use href="#folder"/></svg>选择程序</button>
+          <button class="primary" id="add-process-btn">加入白名单</button>
+        </form>
+        <p id="process-error" class="invalid" role="alert" hidden></p>
+      </div>
+      <div class="panel">
+        <h2 class="list-heading">已加入的程序 <small id="whitelist-count"></small></h2>
+        <div id="process-list"></div>
+        <div id="process-empty" class="empty">正在读取白名单…</div>
+      </div>
+    </section>
+
+    <section id="view-settings" class="narrow" hidden>
+      <div class="heading"><h1>设置</h1></div>
+      <form id="settings-form" class="panel pad">
+        <fieldset disabled>
+          <h2>上游代理</h2>
+          <p>可直接粘贴地址和端口，例如 <code>127.0.0.1:9192</code>。</p>
+          <div class="fields">
+            <label>协议
+              <select id="upstream-type"><option value="socks5">SOCKS5</option><option value="http">HTTP CONNECT</option></select>
+            </label>
+            <label>地址<input id="upstream-addr" placeholder="127.0.0.1" required autocomplete="off" spellcheck="false"></label>
+            <label>端口<input id="upstream-port" type="number" required min="1" max="65535" step="1" placeholder="9192"></label>
+          </div>
+          <details>
+            <summary>高级设置</summary>
+            <label>TCP 转发缓冲区
+              <select id="relay-buffer-size">
+                <option value="32768">32 KB</option>
+                <option value="65536">64 KB（默认）</option>
+                <option value="131072">128 KB</option>
+                <option value="262144">256 KB</option>
+                <option value="524288">512 KB</option>
+                <option value="1048576">1 MB</option>
+              </select>
+            </label>
+            <p>TProxy 端口 <code id="cfg-tproxy-port">–</code>　控制台 <code id="cfg-listen-addr">–</code></p>
+          </details>
+          <div class="actions">
+            <button class="primary" id="save-settings-btn" disabled>保存设置</button>
+            <span id="settings-save-msg" role="status">正在加载…</span>
+          </div>
+        </fieldset>
+        <div class="error" id="settings-error" role="alert" hidden><span></span><button type="button" id="retry-settings">重新加载</button></div>
+      </form>
+    </section>
+  </main>
+
+  <div id="notice" role="status" hidden>
+    <span></span><button id="undo">撤销</button><button id="dismiss" aria-label="关闭提示">×</button>
+  </div>
+</body>
+</html>

@@ -181,9 +181,8 @@ func (tp *TProxy) handleConn(conn net.Conn) {
 	}
 
 	if tp.stats != nil {
-		id := fmt.Sprintf("%s:%d", srcIP, srcPort)
-		tp.stats.AddActiveConn(map[string]interface{}{"id": id, "target": targetAddr})
-		defer tp.stats.RemoveActiveConn(id)
+		tp.stats.connections.Add(1)
+		defer tp.stats.connections.Add(-1)
 	}
 
 	var wg sync.WaitGroup
